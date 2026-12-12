@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+
+if [ -z "$1" ]; then
+  echo "Usage: ask \"your question\""
+  exit 1
+fi
+
+if [ -z "$GEMINI_API_KEY" ]; then
+  echo "Error: GEMINI_API_KEY is not set."
+  echo "Run: export GEMINI_API_KEY=\"your_key\""
+  exit 1
+fi
+
+PROMPT="$*"
+
+SUB="generativelanguage"
+DOM="googleapis.com"
+URL="https://${SUB}.${DOM}/v1beta/interactions"
+
+PAYLOAD=$(jq -n --arg text "$PROMPT" '{
+  model: "gemini-3.5-flash-lite",
+  input: $text
+}')
+
+RESPONSE=$(curl -sS -X POST "$URL" \
+  -H "x-goog-api-key: $GEMINI_API_KEY" \
+  -H "Content-Type: application/json" \
+  -H "Api-Revision: 2026-05-20" \
+  -d "$PAYLOAD")
+
+OUTPUT=$(echo "$RESPONSE" | jq -r '([.steps[] | select(.type=="model_output") | .content[] | select(.type=="text") | .text] | join("\n")) // .error.message // .')
+
+if command -v bat >/dev/null 2>&1; then
+  echo "$OUTPUT" | bat -l md --color=always --style=plain
+else
+  echo "$OUTPUT"
+fi
+
