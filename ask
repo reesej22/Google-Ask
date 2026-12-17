@@ -1,38 +1,66 @@
 #!/usr/bin/env bash
+set -euo pipefail
 
-if [ -z "$1" ]; then
-  echo "Usage: ask \"your question\""
-  exit 1
+MODEL="gemini-3.5-flash-lite"
+
+# Optional flag to override the model (e.g., ask -m gemini-4-hydrogen "question")
+if [ "${1:-}" = "-m" ] && [ -n "${2:-}" ]; then
+    MODEL="$2"
+    shift 2
 fi
 
-if [ -z "$GEMINI_API_KEY" ]; then
-  echo "Error: GEMINI_API_KEY is not set."
-  echo "Run: export GEMINI_API_KEY=\"your_key\""
-  exit 1
+if [ -z "${GEMINI_API_KEY:-}" ]; then
+    echo "Error: GEMINI_API_KEY is not set." >&2
+    echo "Run: export GEMINI_API_KEY=\"your_key\"" >&2
+    exit 1
 fi
 
 PROMPT="$*"
+
+# Handle piped input
+if [ ! -t 0 ]; then
+    STDIN_DATA=$(cat)
+    if [ -n "$PROMPT" ]; then
+        PROMPT="${PROMPT}"$'\n\n'"${STDIN_DATA}"
+    else
+        PROMPT="$STDIN_DATA"
+    fi
+fi
+
+if [ -z "$PROMPT" ]; then
+    echo "Usage: ask [-m model] \"Your Question\"  (or pipe input: cmd | ask \"question\")" >&2
+    exit 1
+fi
 
 SUB="generativelanguage"
 DOM="googleapis.com"
 URL="https://${SUB}.${DOM}/v1beta/interactions"
 
-PAYLOAD=$(jq -n --arg text "$PROMPT" '{
-  model: "gemini-3.5-flash-lite",
-  input: $text
+PAYLOAD=$(jq -n --arg model "$MODEL" --arg text "$PROMPT" '{
+    model: $model,
+    input: $text
 }')
 
 RESPONSE=$(curl -sS -X POST "$URL" \
-  -H "x-goog-api-key: $GEMINI_API_KEY" \
-  -H "Content-Type: application/json" \
-  -H "Api-Revision: 2026-05-20" \
-  -d "$PAYLOAD")
+    -H "x-goog-api-key: $GEMINI_API_KEY" \
+    -H "Content-Type: application/json" \
+    -H "Api-Revision: 2026-05-20" \
+    -d "$PAYLOAD") || {
+    echo "Error: Network request failed." >&2
+    exit 1
+}
 
-OUTPUT=$(echo "$RESPONSE" | jq -r '([.steps[] | select(.type=="model_output") | .content[] | select(.type=="text") | .text] | join("\n")) // .error.message // .')
+# Extract model text, or fall back to the API error message / raw response
+OUTPUT=$(echo "$RESPONSE" | jq -r '
+    if (.steps // [] | length) > 0 then
+        [.steps[] | select(.type=="model_output") | .content[]? | select(.type=="text") | .text] | join("\n")
+    else
+        .error.message // .
+    end
+')
 
 if command -v bat >/dev/null 2>&1; then
-  echo "$OUTPUT" | bat -l md --color=always --style=plain
+    echo "$OUTPUT" | bat -l md --color=always --style=plain
 else
-  echo "$OUTPUT"
+    echo "$OUTPUT"
 fi
-
